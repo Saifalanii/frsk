@@ -137,7 +137,8 @@ nav{
   max-height:88vh;overflow-y:auto;
 }
 #sheet.open{transform:none}
-.grab{width:38px;height:5px;border-radius:99px;background:var(--line);margin:2px auto 14px}
+.grab{width:38px;height:5px;border-radius:99px;background:var(--line);margin:0 auto;touch-action:none}
+.grabZone{padding:14px 0;margin-bottom:8px;touch-action:none}
 .sheetTitle{font-size:19px;font-weight:800;letter-spacing:-.02em}
 .sheetSub{font-size:13px;color:var(--muted);margin-top:2px}
 .field{margin-top:16px}
@@ -395,15 +396,38 @@ $("#tab-stats").onclick = ()=>show("stats");
 
 /* ---------- Sheet ---------- */
 function openSheet(html){
-  $("#sheet").innerHTML = `<div class="grab"></div>` + html;
+  $("#sheet").innerHTML = `<div class="grabZone"><div class="grab"></div></div>` + html;
   $("#dim").classList.add("open");
   requestAnimationFrame(()=>$("#sheet").classList.add("open"));
 }
 function closeSheet(){
-  $("#sheet").classList.remove("open");
+  const sheet = $("#sheet");
+  sheet.style.transition = "";
+  sheet.style.transform = "";
+  sheet.classList.remove("open");
   $("#dim").classList.remove("open");
 }
 $("#dim").addEventListener("click", closeSheet);
+
+/* Drag the handle down to dismiss */
+let dragStartY = null, dragY = 0, dragging = false;
+$("#sheet").addEventListener("pointerdown", e=>{
+  if (!e.target.closest(".grab")) return;
+  dragging = true; dragStartY = e.clientY; dragY = 0;
+  $("#sheet").style.transition = "none";
+});
+document.addEventListener("pointermove", e=>{
+  if (!dragging) return;
+  dragY = Math.max(0, e.clientY - dragStartY);
+  $("#sheet").style.transform = `translateY(${dragY}px)`;
+});
+document.addEventListener("pointerup", ()=>{
+  if (!dragging) return;
+  dragging = false;
+  if (dragY > 110) closeSheet();
+  else { $("#sheet").style.transition = ""; $("#sheet").style.transform = ""; }
+  dragY = 0;
+});
 
 /* ---------- Add flow ---------- */
 function guessCategory(off){
@@ -626,69 +650,14 @@ async function sync(manual){
 window.addEventListener("online", ()=>sync());
 document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) sync(); });
 
-/* ---------- Scanner ---------- */
-let stream = null, scanLoop = null, zxingReader = null;
+/* ---------- Scanner ----------
+   iOS Safari has no native BarcodeDetector API, so we use ZXing (@zxing/browser)
+   for every platform — one reliable code path instead of a native/fallback split. */
+let zxingControls = null, zxingHandled = false;
 $("#scanBtn").onclick = openScanner;
 $("#scanClose").onclick = closeScanner;
 $("#manualEntry").onclick = ()=>{ closeScanner(); openManualCode(); };
 
-async function openScanner(){
-  const sc = $("#scanner");
-  sc.classList.add("open");
-  try{
-    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
-    const video = $("#cam");
-    video.srcObject = stream;
-    await video.play();
-    if ("BarcodeDetector" in window){
-      const det = new BarcodeDetector({formats:["ean_13","ean_8","upc_a","upc_e","code_128"]});
-      const tick = async ()=>{
-        if (!stream) return;
-        try{
-          const codes = await det.detect(video);
-          if (codes.length){ onCode(codes[0].rawValue); return; }
-        }catch(e){}
-        scanLoop = requestAnimationFrame(tick);
-      };
-      tick();
-    } else {
-      // Fallback: html5-qrcode's ZXing core via cdnjs
-      $("#scanHint").textContent = "Laddar skanner …";
-      await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js");
-      const frame = document.createElement("canvas");
-      const ctx = frame.getContext("2d");
-      const engine = new Html5Qrcode(/* elementId */ makeHiddenDiv(), {verbose:false});
-      // Use its file-scan on frames from our own video to keep our UI
-      const tick = async ()=>{
-        if (!stream) return;
-        const v = $("#cam");
-        if (v.videoWidth){
-          frame.width = v.videoWidth; frame.height = v.videoHeight;
-          ctx.drawImage(v, 0, 0);
-          frame.toBlob(async blob=>{
-            if (!blob || !stream) return;
-            try{
-              const res = await engine.scanFileV2(new File([blob],"f.png",{type:"image/png"}), false);
-              if (res?.decodedText){ onCode(res.decodedText); return; }
-            }catch(e){}
-            scanLoop = setTimeout(tick, 350);
-          }, "image/png");
-        } else {
-          scanLoop = setTimeout(tick, 200);
-        }
-      };
-      $("#scanHint").textContent = "Rikta kameran mot streckkoden";
-      tick();
-    }
-  }catch(e){
-    $("#scanHint").textContent = "Kameran kunde inte startas — skriv in koden i stället.";
-  }
-}
-function makeHiddenDiv(){
-  let d = document.getElementById("h5q");
-  if (!d){ d = document.createElement("div"); d.id="h5q"; d.style.display="none"; document.body.appendChild(d); }
-  return "h5q";
-}
 function loadScript(src){
   return new Promise((res,rej)=>{
     if (document.querySelector(`script[src="${src}"]`)) return res();
@@ -697,15 +666,42 @@ function loadScript(src){
     document.head.appendChild(s);
   });
 }
+
+async function openScanner(){
+  const sc = $("#scanner");
+  sc.classList.add("open");
+  zxingHandled = false;
+  $("#scanHint").textContent = "Startar kameran …";
+  try{
+    await loadScript("https://unpkg.com/@zxing/browser@latest");
+    const reader = new ZXingBrowser.BrowserMultiFormatReader();
+    const constraints = {
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        advanced: [{ focusMode: "continuous" }]
+      }
+    };
+    $("#scanHint").textContent = "Rikta kameran mot streckkoden";
+    zxingControls = await reader.decodeFromConstraints(constraints, $("#cam"), (result) => {
+      if (result && !zxingHandled) onCode(result.getText());
+    });
+  }catch(e){
+    $("#scanHint").textContent = "Kameran kunde inte startas — skriv in koden i stället.";
+  }
+}
 function onCode(code){
+  zxingHandled = true;
   closeScanner();
   if (navigator.vibrate) navigator.vibrate(40);
   lookupBarcode(code);
 }
 function closeScanner(){
   $("#scanner").classList.remove("open");
-  if (scanLoop){ cancelAnimationFrame(scanLoop); clearTimeout(scanLoop); scanLoop = null; }
-  if (stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+  if (zxingControls){ try{ zxingControls.stop(); }catch(e){} zxingControls = null; }
+  const v = $("#cam");
+  if (v.srcObject){ v.srcObject.getTracks().forEach(t=>t.stop()); v.srcObject = null; }
 }
 function openManualCode(){
   openSheet(`
