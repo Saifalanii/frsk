@@ -137,8 +137,8 @@ nav{
   max-height:88vh;overflow-y:auto;
 }
 #sheet.open{transform:none}
-.grab{width:38px;height:5px;border-radius:99px;background:var(--line);margin:0 auto;touch-action:none}
-.grabZone{padding:14px 0;margin-bottom:8px;touch-action:none}
+.grab{width:38px;height:5px;border-radius:99px;background:var(--line);margin:0 auto;touch-action:none;pointer-events:none}
+.grabZone{padding:18px 0;margin:-4px 0 4px;touch-action:none;cursor:grab}
 .sheetTitle{font-size:19px;font-weight:800;letter-spacing:-.02em}
 .sheetSub{font-size:13px;color:var(--muted);margin-top:2px}
 .field{margin-top:16px}
@@ -410,24 +410,29 @@ function closeSheet(){
 $("#dim").addEventListener("click", closeSheet);
 
 /* Drag the handle down to dismiss */
-let dragStartY = null, dragY = 0, dragging = false;
+let dragStartY = null, dragY = 0, dragging = false, dragPointerId = null;
 $("#sheet").addEventListener("pointerdown", e=>{
-  if (!e.target.closest(".grab")) return;
-  dragging = true; dragStartY = e.clientY; dragY = 0;
+  const zone = e.target.closest(".grabZone");
+  if (!zone) return;
+  dragging = true; dragStartY = e.clientY; dragY = 0; dragPointerId = e.pointerId;
   $("#sheet").style.transition = "none";
+  zone.setPointerCapture?.(e.pointerId);
+  e.preventDefault();
 });
 document.addEventListener("pointermove", e=>{
-  if (!dragging) return;
+  if (!dragging || e.pointerId !== dragPointerId) return;
   dragY = Math.max(0, e.clientY - dragStartY);
   $("#sheet").style.transform = `translateY(${dragY}px)`;
 });
-document.addEventListener("pointerup", ()=>{
+function endDrag(){
   if (!dragging) return;
   dragging = false;
-  if (dragY > 110) closeSheet();
+  if (dragY > 100) closeSheet();
   else { $("#sheet").style.transition = ""; $("#sheet").style.transform = ""; }
   dragY = 0;
-});
+}
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
 
 /* ---------- Add flow ---------- */
 function guessCategory(off){
