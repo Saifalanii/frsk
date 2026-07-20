@@ -267,7 +267,7 @@ const DAY = 86400000;
 
 let items = load("farsk.items", []);
 let queue = load("farsk.queue", []);
-let settings = load("farsk.settings", {apiUrl:""});
+let settings = load("farsk.settings", {apiUrl:"", pushEnabled:false});
 
 function load(k, d){ try{ return JSON.parse(localStorage.getItem(k)) ?? d; }catch(e){ return d; } }
 function save(){ localStorage.setItem("farsk.items", JSON.stringify(items)); localStorage.setItem("farsk.queue", JSON.stringify(queue)); }
@@ -592,6 +592,9 @@ function openDateSheet(it){
 
 /* ---------- Settings ---------- */
 $("#settingsBtn").onclick = ()=>{
+  const pushState = !("Notification" in window) ? "unsupported"
+    : Notification.permission === "granted" && settings.pushEnabled ? "on"
+    : "off";
   openSheet(`
     <div class="sheetTitle">Inställningar</div>
     <div class="field"><label>Google Apps Script-URL</label>
@@ -599,13 +602,74 @@ $("#settingsBtn").onclick = ()=>{
       <div class="note">Klistra in webbappens URL från Apps Script-distributionen. Alla i hushållet använder samma URL. Lämna tomt för att bara spara lokalt på den här enheten.</div></div>
     <button class="primary" id="apiOk">Spara</button>
     <button class="act" id="syncNow" style="margin-top:10px;justify-content:center">Synka nu</button>
+    <div class="sect" style="margin-top:22px"><h2>Notiser</h2>
+      <div class="card" style="padding:14px">
+        ${pushState==="unsupported" ? `<div class="note">Push stöds inte i den här webbläsaren.</div>` :
+          pushState==="on" ? `<div class="note">Aviseringar är på för den här enheten.</div>
+            <button class="act danger" id="pushOff" style="margin-top:12px;justify-content:center">Stäng av aviseringar</button>` :
+          `<div class="note">Få en avisering när något i skafferiet snart går ut — även när appen är stängd.</div>
+            <button class="primary" id="pushOn" style="margin-top:12px">Aktivera aviseringar</button>`}
+      </div>
+    </div>
   `);
   $("#apiOk").onclick = ()=>{
     settings.apiUrl = $("#fApi").value.trim();
     saveSettings(); closeSheet(); toast("Sparat"); sync();
   };
   $("#syncNow").onclick = ()=>{ closeSheet(); sync(true); };
+  $("#pushOn")?.addEventListener("click", enablePush);
+  $("#pushOff")?.addEventListener("click", disablePush);
 };
+
+/* ---------- Push notifications ---------- */
+const VAPID_PUBLIC_KEY = "BCRHjtpuCoYx0-AG4iBK0BpbVwmH-QpZsfzwgX_zkbkUiCc-V5m3E1o4zpbf8ACNvL9VdQXyBb33NNDHt0OVLzo";
+function urlBase64ToUint8Array(base64){
+  const pad = "=".repeat((4 - base64.length % 4) % 4);
+  const b64 = (base64 + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(b64);
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+function deviceId(){
+  let id = localStorage.getItem("farsk.deviceId");
+  if (!id){ id = uid(); localStorage.setItem("farsk.deviceId", id); }
+  return id;
+}
+async function enablePush(){
+  if (!settings.apiUrl){ closeSheet(); toast("Lägg in Apps Script-URL först"); return; }
+  try{
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted"){ closeSheet(); toast("Aviseringar tillåts inte"); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    });
+    await fetch(settings.apiUrl, {
+      method: "POST",
+      headers: {"Content-Type":"text/plain;charset=utf-8"},
+      body: JSON.stringify({ action:"subscribe", id: deviceId(), subscription: sub.toJSON() }),
+    });
+    settings.pushEnabled = true; saveSettings();
+    closeSheet(); toast("Aviseringar aktiverade");
+  }catch(e){
+    closeSheet(); toast("Kunde inte aktivera aviseringar");
+  }
+}
+async function disablePush(){
+  try{
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
+    if (settings.apiUrl){
+      fetch(settings.apiUrl, {
+        method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"},
+        body: JSON.stringify({ action:"unsubscribe", id: deviceId() }),
+      }).catch(()=>{});
+    }
+  }catch(e){}
+  settings.pushEnabled = false; saveSettings();
+  closeSheet(); toast("Aviseringar avstängda");
+}
 
 /* ---------- Sync (Google Sheets via Apps Script) ---------- */
 function commit(changed){
